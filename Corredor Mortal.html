@@ -28,7 +28,8 @@ body{
   font:14px/1.4 var(--font-mono);
   padding:0;
 }
-.stage{width:100vw;height:100vh;height:100dvh;display:grid;place-items:center;overflow:hidden}
+.stage{position:relative;z-index:1;width:100vw;height:100vh;height:100dvh;display:grid;place-items:center;overflow:hidden}
+#animatedScene{position:fixed;z-index:0;inset:0;width:100vw;height:100vh;height:100dvh;border:0;pointer-events:none}
 canvas{
   display:block;
   width:100vw;
@@ -36,7 +37,7 @@ canvas{
   height:100dvh;
   aspect-ratio:auto;
   max-width:none;
-  background:var(--stage);
+  background:transparent;
   cursor:default;
   touch-action:none;
   -webkit-user-select:none;
@@ -71,6 +72,7 @@ canvas{
 <main class="stage">
   <canvas id="c" width="960" height="540" aria-label="Jogo de tiro: personagem com M4 e pistola semiautomática em um corredor"></canvas>
 </main>
+<iframe id="animatedScene" src="png/cenario_animado_limpo.html" title="Cenário animado da cidade em guerra" aria-hidden="true" tabindex="-1"></iframe>
 
 <div class="pad" aria-label="Controles de toque">
   <button id="bL" class="btn" type="button" aria-label="Andar para trás">&#9664;</button>
@@ -87,6 +89,7 @@ canvas{
 'use strict';
 const cv=document.getElementById('c'), g=cv.getContext('2d');
 const W=960, H=540, FLOOR=426, TAU=Math.PI*2, WORLD_END=6000;
+const CITY_SPAWN_WALL_X=-96;
 const DPR=Math.min(2,window.devicePixelRatio||1);
 cv.width=W*DPR; cv.height=H*DPR;
 const DISP='"Saira Condensed","Arial Narrow",sans-serif';
@@ -97,10 +100,34 @@ const clamp=(v,a,b)=>v<a?a:v>b?b:v;
 const mod=(a,n)=>((a%n)+n)%n;
 
 const TYPES={
-  walker:{w:34,h:78,hp:4,sp:58,dmg:10,sc:100,col:'#56666f'},
-  runner:{w:28,h:68,hp:2,sp:150,dmg:6,sc:150,col:'#765a4b'},
-  heavy:{w:52,h:98,hp:12,sp:38,dmg:22,sc:300,col:'#47545c'},
-  drone:{w:42,h:26,hp:3,sp:72,dmg:8,sc:200,col:'#667279',fly:true}
+  walker:{w:40,h:96,hp:4,dmg:10,sc:100,col:'#56666f'},
+  runner:{w:34,h:96,hp:2,dmg:6,sc:150,col:'#765a4b'},
+  heavy:{w:62,h:96,hp:12,dmg:22,sc:300,col:'#47545c'},
+  drone:{w:54,h:34,hp:3,dmg:8,sc:200,col:'#667279',fly:true},
+  mecha:{w:136,h:128,hp:36,dmg:16,shotDamage:12,sc:700,col:'#bdc1c3'}
+};
+const ROBOT_WALK_HEIGHT=96, ENEMY_SPEED=58, ENEMY_SHOT_DAMAGE=3;
+const MECHA_RENDER_HEIGHT=128, MECHA_FIRE_ANIMATION_DURATION=.36;
+const MECHA_ANIMATIONS={
+  idle:[
+    {sx:349,sy:16,sw:236,sh:240,ax:.58,ay:.9625},
+    {sx:586,sy:16,sw:224,sh:240,ax:.58,ay:.9583},
+    {sx:818,sy:16,sw:242,sh:240,ax:.58,ay:.9583}
+  ],
+  walk:[
+    {sx:31,sy:284,sw:248,sh:228,ax:.56,ay:.9561},
+    {sx:273,sy:284,sw:237,sh:228,ax:.56,ay:.9561},
+    {sx:510,sy:284,sw:220,sh:228,ax:.56,ay:.9561},
+    {sx:746,sy:284,sw:254,sh:228,ax:.56,ay:.9518},
+    {sx:1020,sy:284,sw:242,sh:228,ax:.56,ay:.9693},
+    {sx:1262,sy:284,sw:252,sh:228,ax:.56,ay:.9737}
+  ],
+  fire:[
+    {sx:368,sy:538,sw:261,sh:230,ax:.59,ay:.9739,muzzleX:.21,muzzleY:.365},
+    {sx:665,sy:538,sw:287,sh:230,ax:.54,ay:.9652,muzzleX:.226,muzzleY:.37},
+    {sx:974,sy:538,sw:265,sh:230,ax:.54,ay:.9478,muzzleX:.242,muzzleY:.37},
+    {sx:1262,sy:538,sw:253,sh:230,ax:.54,ay:.952,muzzleX:.103,muzzleY:.37}
+  ]
 };
 const GUNS={
   rifle:{name:'M4',mag:30,res:120,capacity:30,reload:0,reloadTime:1.6,cooldown:.085,damage:1,muzzle:69},
@@ -115,7 +142,10 @@ const keys={}, mouse={x:700,y:300,down:false};
 let enemies=[], parts=[], tracers=[], casings=[], drops=[], bolts=[], texts=[];
 let U=1;
 const enemySprite=new Image();
-enemySprite.src='robo-walk-rifle.png';
+enemySprite.src='png/robo-walk-rifle.png';
+const mechaSprite=new Image();
+mechaSprite.src='png/Robo_Mecha.png';
+const citySceneFrame=document.getElementById('animatedScene');
 
 /* ---------- som (sintetizado, sem arquivos) ---------- */
 let ac=null, muted=false;
@@ -142,12 +172,12 @@ function tone(f0,f1,dur,vol,type){
 }
 const sfx={
   shot(){noise(.12,3200,.2);tone(150,50,.1,.22,'triangle');},
+  enemyShot(){noise(.16,4200,.32);noise(.09,1200,.14);tone(175,42,.15,.28,'sawtooth');tone(1500,260,.035,.07,'square');},
   click(){tone(900,500,.04,.07,'square');},
   reload(){tone(320,180,.07,.1,'square');},
   hit(){noise(.05,1800,.1);},
   die(){tone(220,40,.25,.16,'sawtooth');noise(.15,900,.1);},
-  hurt(){tone(110,55,.16,.22,'sawtooth');},
-  zap(){tone(900,300,.12,.06,'square');}
+  hurt(){tone(110,55,.16,.22,'sawtooth');}
 };
 
 /* ---------- entrada ---------- */
@@ -286,8 +316,21 @@ function fit(s,wt,fam,size,maxW){
   return g.font;
 }
 
+function drawAlertOverlay(t){
+  if(S.alert>0){
+    g.fillStyle='rgba(229,72,77,'+(.12*Math.abs(Math.sin(t*6))*Math.min(1,S.alert))+')';
+    g.fillRect(0,0,W,H);
+  }
+}
+
+function citySceneActive(){return S.campaign&&S.phase>=3;}
 function drawWorld(){
   const cam=S.cam, t=S.t;
+  if(citySceneActive()){
+    citySceneFrame.contentWindow.postMessage({type:'cityScene',cameraX:S.cam*(1280/W)},'*');
+    drawAlertOverlay(t);
+    return;
+  }
   let gr=g.createLinearGradient(0,0,0,FLOOR);
   gr.addColorStop(0,'#080c10'); gr.addColorStop(.16,'#0f161c'); gr.addColorStop(1,'#1b2730');
   g.fillStyle=gr; g.fillRect(0,0,W,FLOOR);
@@ -375,11 +418,7 @@ function drawWorld(){
     g.fillStyle=doorOpen>.85?'#58c4b0':'#8a99a4';
     g.fillRect(doorX+doorW+2,doorY+8,4,4);
   }
-
-  if(S.alert>0){
-    g.fillStyle='rgba(229,72,77,'+(.12*Math.abs(Math.sin(t*6))*Math.min(1,S.alert))+')';
-    g.fillRect(0,0,W,H);
-  }
+  drawAlertOverlay(t);
 }
 
 function pose(player=P){
@@ -609,7 +648,7 @@ function drawHumanoidRobot(e,body,dark,hit){
 function drawInspectionDrone(e,body,dark,hit){
   const x=e.x-S.cam, y=e.y, w=e.T.w, h=e.T.h, f=e.dir, rotor=Math.sin(S.t*60+e.ph);
   const metal=hit?'#fff':'#9aa8ae';
-  g.fillStyle='rgba(0,0,0,.28)'; g.beginPath(); g.ellipse(x,FLOOR+6,20,5,0,0,TAU); g.fill();
+  g.fillStyle='rgba(0,0,0,.28)'; g.beginPath(); g.ellipse(x,FLOOR+6,w*.48,5,0,0,TAU); g.fill();
   g.strokeStyle=dark; g.lineWidth=Math.max(2,h*.12);
   g.beginPath(); g.moveTo(x-w*.18,y-h*.04); g.lineTo(x-w*.4,y-h*.28); g.moveTo(x+w*.18,y-h*.04); g.lineTo(x+w*.4,y-h*.28); g.stroke();
   for(const side of [-1,1]){
@@ -633,7 +672,7 @@ function drawInspectionDrone(e,body,dark,hit){
 }
 function drawHumanoidSprite(e,hit){
   if(!enemySprite.complete)return;
-  const x=e.x-S.cam, h=e.T.h;
+  const x=e.x-S.cam, h=ROBOT_WALK_HEIGHT;
   const frame=Math.floor(e.ph)%8;
   g.save();
   g.translate(x,e.y);
@@ -643,15 +682,38 @@ function drawHumanoidSprite(e,hit){
   g.restore();
 }
 
+function drawMechaSprite(e,hit){
+  if(!mechaSprite.complete||!mechaSprite.naturalWidth)return;
+  let frames,index;
+  if(e.fireAnim>0){
+    frames=MECHA_ANIMATIONS.fire;
+    index=Math.min(frames.length-1,Math.floor((MECHA_FIRE_ANIMATION_DURATION-e.fireAnim)/MECHA_FIRE_ANIMATION_DURATION*frames.length));
+  }else if(e.moving){
+    frames=MECHA_ANIMATIONS.walk;
+    index=Math.floor(e.ph)%frames.length;
+  }else{
+    frames=MECHA_ANIMATIONS.idle;
+    index=Math.floor(e.ph*.35)%frames.length;
+  }
+  const frame=frames[index],h=MECHA_RENDER_HEIGHT,w=h*frame.sw/frame.sh;
+  g.save();g.translate(e.x-S.cam,e.y);
+  if(e.dir>0)g.scale(-1,1);
+  if(hit){g.filter='brightness(2.2)';g.globalAlpha=.9;}
+  g.drawImage(mechaSprite,frame.sx,frame.sy,frame.sw,frame.sh,-frame.ax*w,-frame.ay*h,w,h);
+  g.restore();
+}
+
 function drawEnemy(e){
   const x=e.x-S.cam, T=e.T;
-  if(x<-100||x>W+100)return;
+  const margin=Math.max(100,T.w);
+  if(x<-margin||x>W+margin)return;
   const hit=e.flash>0, body=hit?'#ffffff':T.col, dark=hit?'#dfe6ea':'#1c252b';
   g.save();
-  if(e.type==='drone')drawInspectionDrone(e,body,dark,hit);
+  if(e.type==='mecha')drawMechaSprite(e,hit);
+  else if(e.type==='drone')drawInspectionDrone(e,body,dark,hit);
   else drawHumanoidSprite(e,hit);
   if(e.hp<T.hp){
-    const by=T.fly?e.y-24:e.y-T.h-16, bw=34;
+    const by=T.fly?e.y-24:e.y-T.h-16, bw=e.type==='mecha'?74:42;
     g.fillStyle='rgba(0,0,0,.6)'; g.fillRect(x-bw/2,by,bw,4);
     g.fillStyle='#e5484d'; g.fillRect(x-bw/2,by,bw*Math.max(0,e.hp)/T.hp,4);
   }
@@ -916,7 +978,8 @@ function draw(){
   g.clearRect(0,0,W,H);
   g.save();
   if(S.shake>.15&&!RM)g.translate(rand(-1,1)*S.shake*.5,rand(-1,1)*S.shake*.5);
-  drawWorld(); drawDrops();
+  drawWorld();
+  drawDrops();
   for(const e of enemies)drawEnemy(e);
   drawPlayer(P,S.local?'JOGADOR 1':'');
   if(S.local)drawPlayer(P2,'JOGADOR 2');
@@ -1036,9 +1099,11 @@ function startPhase(phase){
   const runners=phase>=2?Math.floor(count*.2):0;
   const heavies=phase>=3?Math.floor(count*.1):0;
   const drones=phase>=4?Math.floor(count*.05):0;
+  const mechas=phase>=4?Math.floor(count*.03):0;
   add('runner',runners);
   add('heavy',heavies);
   add('drone',drones);
+  add('mecha',mechas);
   add('walker',count-q.length);
   for(let i=q.length-1;i>0;i--){
     const j=Math.floor(Math.random()*(i+1)), item=q[i];
@@ -1089,7 +1154,7 @@ function spawn(type){
     type:type,T:T,x:x,
     y:T.fly?FLOOR-rand(170,250):FLOOR,
     hp:T.hp,dir:-side,ph:rand(0,6),atk:0,cd:rand(.2,.8),flash:0,dead:false,
-    sp:T.sp*rand(.9,1.15),sh:rand(.6,1.6)
+    sp:ENEMY_SPEED,shootCd:type==='mecha'?rand(3,5):rand(2,4),fireAnim:0,moving:false,sh:rand(.6,1.6)
   });
 }
 
@@ -1235,7 +1300,9 @@ function update(dt){
   const mv=(keys.d||(!S.local&&keys.arrowright)?1:0)-(keys.a||(!S.local&&keys.arrowleft)?1:0);
   P.crouch=!!keys.s&&P.jumpY<=0;
   P.vx+=(mv*135*(P.crouch ? .55 : 1)-P.vx)*Math.min(1,dt*12);
-  P.x=Math.min(WORLD_END-120,P.x+P.vx*dt);
+  const minPlayerX=citySceneActive()?CITY_SPAWN_WALL_X:-Infinity;
+  P.x=Math.max(minPlayerX,Math.min(WORLD_END-120,P.x+P.vx*dt));
+  if(P.x<=minPlayerX&&P.vx<0)P.vx=0;
   if(P.x>=WORLD_END-120&&P.vx>0)P.vx=0;
   P.walk+=P.vx*P.face*dt*.06;
   if(P.jumpY>0||P.jumpV>0){
@@ -1293,18 +1360,14 @@ function update(dt){
   for(const e of enemies){
     if(e.dead)continue;
     e.ph+=dt*(e.type==='runner'?14:e.type==='heavy'?5:8);
-    e.flash-=dt; e.atk-=dt; e.cd-=dt;
+    e.flash-=dt; e.atk-=dt; e.cd-=dt; e.shootCd-=dt;
+    if(e.type==='mecha')e.fireAnim=Math.max(0,e.fireAnim-dt);
+    const previousEnemyX=e.x;
     const dx=P.x-e.x, ad=Math.abs(dx);
     e.dir=dx>=0?1:-1;
     if(e.type==='drone'){
-      if(ad>260)e.x+=e.dir*e.sp*dt; else if(ad<190)e.x-=e.dir*e.sp*.6*dt;
+      if(ad>260)e.x+=e.dir*e.sp*dt; else if(ad<190)e.x-=e.dir*e.sp*dt;
       e.y+=Math.sin(S.t*2+e.sh*5)*18*dt;
-      if(e.cd<=0&&ad<620){
-        e.cd=rand(1.3,2.1);
-        const bx=e.x+e.dir*18, by=e.y+8, tx_=P.x, ty_=FLOOR-48, d=Math.hypot(tx_-bx,ty_-by)||1;
-        bolts.push({x:bx,y:by,vx:(tx_-bx)/d*330,vy:(ty_-by)/d*330,life:2.5});
-        sfx.zap();
-      }
     }else{
       let blocked=false;
       for(const o of enemies){
@@ -1316,7 +1379,22 @@ function update(dt){
       if(ad>reach){if(!blocked)e.x+=e.dir*e.sp*dt;}
       else if(e.cd<=0){e.cd=.9;e.atk=.3;if(P.jumpY<40)hurtPlayer(e.T.dmg);}
     }
+    if(e.shootCd<=0&&ad<620&&(e.T.fly||ad>e.T.w/2+16)){
+      e.shootCd=e.type==='mecha'?rand(4.5,5.5):rand(3.5,4.5);
+      let bx=e.x+e.dir*(e.T.fly?e.T.w*.45:26);
+      let by=e.T.fly?e.y:e.y-ROBOT_WALK_HEIGHT*.58;
+      if(e.type==='mecha'){
+        const firingFrame=MECHA_ANIMATIONS.fire[0],frameWidth=MECHA_RENDER_HEIGHT*firingFrame.sw/firingFrame.sh;
+        bx=e.x+e.dir*(firingFrame.ax-firingFrame.muzzleX)*frameWidth;
+        by=e.y-(firingFrame.ay-firingFrame.muzzleY)*MECHA_RENDER_HEIGHT;
+        e.fireAnim=MECHA_FIRE_ANIMATION_DURATION;
+      }
+      const tx=P.x, ty=FLOOR-(P.crouch?21:48)-P.jumpY, d=Math.hypot(tx-bx,ty-by)||1;
+      bolts.push({x:bx,y:by,vx:(tx-bx)/d*330,vy:(ty-by)/d*330,life:2.5,damage:e.T.shotDamage||ENEMY_SHOT_DAMAGE});
+      sfx.enemyShot();
+    }
     e.x=Math.min(e.x,WORLD_END-e.T.w/2);
+    e.moving=Math.abs(e.x-previousEnemyX)>.1;
   }
   for(let i=0;i<enemies.length;i++){
     const a=enemies[i]; if(a.dead||a.T.fly)continue;
@@ -1332,11 +1410,11 @@ function update(dt){
   }
   enemies=enemies.filter(e=>!e.dead);
 
-  // tiros dos drones
+  // tiros hostis
   for(const b of bolts){
     b.x+=b.vx*dt; b.y+=b.vy*dt; b.life-=dt;
     const playerTop=FLOOR-(P.crouch?42:82)-P.jumpY, playerBottom=FLOOR-P.jumpY;
-    if(Math.abs(b.x-P.x)<14&&b.y>=playerTop&&b.y<=playerBottom){b.life=0;sparks(b.x,b.y,6);hurtPlayer(8);}
+    if(Math.abs(b.x-P.x)<14&&b.y>=playerTop&&b.y<=playerBottom){b.life=0;sparks(b.x,b.y,6);hurtPlayer(b.damage);}
   }
   bolts=bolts.filter(b=>b.life>0);
 
