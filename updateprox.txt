@@ -1,1 +1,1 @@
-cenario para fase 1, interface menu, interface game, persoganem, barreiras,
+cenario para fase 1, interface game, persoganem, barreiras, equipamento visual, 
