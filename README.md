@@ -1,2 +1,2 @@
-![Capa do jogo](./assets/capa.png)
+![Capa do jogo](./assests/capa.png)
 
