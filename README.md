@@ -1,2 +1,1 @@
-![Capa do jogo](./assests/capa.png)
-
+https://raw.githubusercontent.com/USUARIO/REPOSITORIO/main/capa.png
